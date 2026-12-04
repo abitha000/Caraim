@@ -35,9 +35,9 @@ class CaptureOverlayService : Service() {
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         makeChannel()
-        startForeground(7, NotificationCompat.Builder(this,CHANNEL)
+        val notification = NotificationCompat.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("CarAim active").setContentText("Screen capture session running").setOngoing(true).build())
+            .setContentTitle("CarAim active").setContentText("Screen capture session running").setOngoing(true).build()\n        if (Build.VERSION.SDK_INT >= 29) startForeground(7, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) else startForeground(7, notification)
         val code=intent?.getIntExtra(RESULT_CODE,0) ?: 0
         val data=if(Build.VERSION.SDK_INT>=33) intent?.getParcelableExtra(RESULT_DATA,Intent::class.java)
                  else @Suppress("DEPRECATION") intent?.getParcelableExtra(RESULT_DATA)

@@ -85,22 +85,78 @@ class CaptureOverlayService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
         guide = GuideView(this)
-        wm?.addView(guide, WindowManager.LayoutParams(-1, -1, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT))
-        controls = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(10, 8, 10, 8); setBackgroundColor(0xE91A2633.toInt())
-            addView(TextView(this@CaptureOverlayService).apply { text = "CarAim · V0.3"; setTextColor(Color.WHITE); textSize = 15f })
-            statusLabel = TextView(this@CaptureOverlayService).apply { text = if (openCvReady) "Waiting for game frame…" else "OpenCV failed to load"; setTextColor(Color.WHITE); textSize = 11f; setPadding(0, 4, 0, 6) }
-            addView(statusLabel)
-            addView(Button(this@CaptureOverlayService).apply {
-                text = "Path mode: ALL"
-                setOnClickListener { pathMode = when (pathMode) { "ALL" -> "DIRECT"; "DIRECT" -> "BANK"; else -> "ALL" }; text = "Path mode: $pathMode"; selectedShot = 0; guide?.invalidate() }
-            })
-            addView(Button(this@CaptureOverlayService).apply { text = "Next recommended shot"; setOnClickListener { val n = filteredShots().size; if (n > 0) selectedShot = (selectedShot + 1) % n; guide?.invalidate() } })
-            addView(Button(this@CaptureOverlayService).apply { text = "Show / hide paths"; setOnClickListener { visible = !visible; guide?.invalidate() } })
-            addView(Button(this@CaptureOverlayService).apply { text = "Close"; setOnClickListener { stopSelf() } })
+        wm?.addView(guide, WindowManager.LayoutParams(-1, -1, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT))
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(0xE91A2633.toInt())
         }
-        wm?.addView(controls, WindowManager.LayoutParams(-2, -2, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 140 })
+        val header = TextView(this).apply {
+            text = "CarAim · V0.3     ☰"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        panel.addView(header)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        statusLabel = TextView(this).apply {
+            text = if (openCvReady) "Waiting for game frame…" else "OpenCV failed to load"
+            setTextColor(Color.WHITE); textSize = 11f; setPadding(dp(6), dp(2), dp(6), dp(5))
+        }
+        body.addView(statusLabel)
+        body.addView(Button(this).apply {
+            text = "Path mode: ALL"
+            setOnClickListener {
+                pathMode = when (pathMode) { "ALL" -> "DIRECT"; "DIRECT" -> "BANK"; else -> "ALL" }
+                text = "Path mode: $pathMode"; selectedShot = 0; guide?.invalidate()
+            }
+        })
+        body.addView(Button(this).apply {
+            text = "Next recommended shot"
+            setOnClickListener { val n = filteredShots().size; if (n > 0) selectedShot = (selectedShot + 1) % n; guide?.invalidate() }
+        })
+        body.addView(Button(this).apply {
+            text = "Show / hide paths"
+            setOnClickListener { visible = !visible; guide?.invalidate() }
+        })
+        body.addView(Button(this).apply { text = "Close CarAim"; setOnClickListener { stopSelf() } })
+        panel.addView(body)
+        header.setOnClickListener { body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        controls = panel
+        val params = WindowManager.LayoutParams(dp(190), -2, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = dp(8); y = dp(90) }
+        wm?.addView(panel, params)
+        header.setOnTouchListener(object : View.OnTouchListener {
+            private var downX = 0f; private var downY = 0f; private var initialX = 0; private var initialY = 0; private var moved = false
+            override fun onTouch(v: View, event: android.view.MotionEvent): Boolean {
+                when (event.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY; initialX = params.x; initialY = params.y; moved = false; return true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - downX).toInt(); val dy = (event.rawY - downY).toInt()
+                        if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) moved = true
+                        if (moved) { params.x = (initialX - dx).coerceAtLeast(0); params.y = (initialY + dy).coerceAtLeast(0); try { wm?.updateViewLayout(panel, params) } catch (_: Exception) {} }
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (!moved) body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        return true
+                    }
+                }
+                return false
+            }
+        })
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun filteredShots(): List<ShotPath> = when (pathMode) {
         "DIRECT" -> vision?.shots?.filter { it.kind == "DIRECT" } ?: emptyList()

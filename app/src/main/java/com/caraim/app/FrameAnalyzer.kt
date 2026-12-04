@@ -60,7 +60,10 @@ class FrameAnalyzer {
             Imgproc.findContours(edge, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
 
             val boardRect = findBoard(contours, sw, sh)
-            val roi = boardRect ?: RectF(sw * 0.06f, sh * 0.18f, sw * 0.94f, sh * 0.91f)
+            val side = min(sw * 0.976f, sh * 0.976f)
+            val fallbackTop = (sh * 0.516f - side * 0.5f).coerceIn(0f, sh - side)
+            val calibratedBoard = RectF((sw - side) * 0.5f, fallbackTop, (sw + side) * 0.5f, fallbackTop + side)
+            val roi = boardRect ?: calibratedBoard
             val roiX = roi.left.toInt().coerceIn(0, sw - 1)
             val roiY = roi.top.toInt().coerceIn(0, sh - 1)
             val roiW = roi.width().toInt().coerceAtLeast(1).coerceAtMost(sw - roiX)
@@ -81,10 +84,15 @@ class FrameAnalyzer {
                 val hue = sample.getOrElse(0) { 0.0 }.toFloat()
                 val sat = sample.getOrElse(1) { 0.0 }.toFloat()
                 val value = sample.getOrElse(2) { 0.0 }.toFloat()
+                if (sat > 105f && hue in 7f..32f) continue
+                val nx = (cx - roiX) / roiW.toFloat()
+                val ny = (cy - roiY) / roiH.toFloat()
+                if (radius > min(roiW, roiH) * 0.039f) continue
+                if (nx < 0.075f || nx > 0.925f || ny < 0.075f || ny > 0.925f) continue
                 val kind = when {
-                    sat > 100f && (hue < 12f || hue > 168f) -> CoinKind.QUEEN
-                    value < 78f -> CoinKind.BLACK
-                    value > 170f && sat < 100f -> CoinKind.WHITE
+                    sat > 95f && (hue < 12f || hue > 168f) -> CoinKind.QUEEN
+                    value < 82f -> CoinKind.BLACK
+                    value > 155f && sat < 105f -> CoinKind.WHITE
                     else -> CoinKind.UNKNOWN
                 }
                 val duplicate = detected.any { hypot(it.x - cx * scale, it.y - cy * scale) < (it.radius + radius * scale) * 0.8f }
@@ -134,8 +142,8 @@ class FrameAnalyzer {
     private fun planShots(all: List<CoinCandidate>, striker: CoinCandidate, board: RectF): List<ShotPath> {
         val objects = all.filter { !it.isStriker }
         if (objects.isEmpty()) return emptyList()
-        val ix = board.width() * 0.035f
-        val iy = board.height() * 0.035f
+        val ix = board.width() * 0.06f
+        val iy = board.height() * 0.06f
         val pockets = listOf(PointF(board.left + ix, board.top + iy), PointF(board.right - ix, board.top + iy), PointF(board.left + ix, board.bottom - iy), PointF(board.right - ix, board.bottom - iy))
         val results = ArrayList<ShotPath>()
         for (target in objects) for (pocket in pockets) {

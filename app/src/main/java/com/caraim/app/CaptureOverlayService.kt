@@ -182,15 +182,32 @@ class CaptureOverlayService : Service() {
             val paths = filteredShots()
             if (paths.isNotEmpty()) {
                 val index = selectedShot.coerceIn(0, paths.lastIndex)
-                val shot = paths[index]
-                val paint = if (shot.kind == "BANK") bankPaint else directPaint
-                for (i in 0 until shot.points.lastIndex) {
-                    val a = shot.points[i]; val b = shot.points[i + 1]
-                    canvas.drawLine(a.x * sx, a.y * sy, b.x * sx, b.y * sy, paint)
+                // Show several candidate trajectories at once, like the reference
+                // aiming overlay. The selected path is emphasized; alternatives
+                // remain visible but translucent.
+                paths.forEachIndexed { pathIndex, shot ->
+                    val basePaint = if (shot.kind == "BANK") bankPaint else directPaint
+                    val paint = Paint(basePaint).apply {
+                        alpha = if (pathIndex == index) 245 else 105
+                        strokeWidth = if (pathIndex == index) 5.5f else 3f
+                    }
+                    for (i in 0 until shot.points.lastIndex) {
+                        val a = shot.points[i]; val b = shot.points[i + 1]
+                        canvas.drawLine(a.x * sx, a.y * sy, b.x * sx, b.y * sy, paint)
+                    }
+                    // Ghost-ball/contact point is the second point in each path.
+                    if (shot.points.size >= 3) {
+                        val ghost = shot.points[1]
+                        canvas.drawCircle(ghost.x * sx, ghost.y * sy, (shot.target.radius * sx * 0.82f).coerceAtLeast(8f), paint)
+                    }
+                    canvas.drawCircle(shot.target.x * sx, shot.target.y * sy,
+                        (shot.target.radius * sx + 4f).coerceAtLeast(9f), paint)
+                    val pocket = shot.points.last()
+                    canvas.drawCircle(pocket.x * sx, pocket.y * sy, 10f, paint)
                 }
-                canvas.drawCircle(shot.target.x * sx, shot.target.y * sy, (shot.target.radius * sx + 5f).coerceAtLeast(10f), paint)
-                canvas.drawText("${shot.kind} · option ${index + 1}", 24f, 44f, textPaint)
-                canvas.drawText("Detected circles: ${result.coins.size} · paths: ${paths.size}", 24f, height - 38f, textPaint)
+                val shot = paths[index]
+                canvas.drawText("Best: ${shot.kind} · ${index + 1}/${paths.size}", 24f, 44f, textPaint)
+                canvas.drawText("Detected: ${result.coins.size} · candidate paths: ${paths.size}", 24f, height - 38f, textPaint)
             } else {
                 canvas.drawText(result.status, 24f, 44f, textPaint)
                 canvas.drawText("Detected circles: ${result.coins.size}", 24f, 78f, textPaint)

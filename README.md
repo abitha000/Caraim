@@ -20,3 +20,6 @@ Install the debug APK, open CarAim, grant **Display over other apps**, then tap 
 
 ## Privacy and limitations
 Screen frames are captured locally and are not uploaded by this prototype. It does not inject touches, automate shots, or modify the game. Android may stop screen capture when the user ends the session or the system revokes permission. This is a development build, not a Play Store release.
+
+
+Build configuration updated to prefer a Maven mirror to reduce dependency-resolution failures caused by Maven Central rate limiting.

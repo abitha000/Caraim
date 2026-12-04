@@ -59,11 +59,11 @@ class FrameAnalyzer {
             Imgproc.Canny(gray, edge, 55.0, 150.0)
             Imgproc.findContours(edge, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
 
-            val boardRect = findBoard(contours, sw, sh)
             val side = min(sw * 0.976f, sh * 0.976f)
             val fallbackTop = (sh * 0.516f - side * 0.5f).coerceIn(0f, sh - side)
             val calibratedBoard = RectF((sw - side) * 0.5f, fallbackTop, (sw + side) * 0.5f, fallbackTop + side)
-            val roi = boardRect ?: calibratedBoard
+            val boardRect = if (sw.toFloat() / sh < 0.8f) calibratedBoard else findBoard(contours, sw, sh)
+            val roi = boardRect ?: RectF(sw * 0.06f, sh * 0.18f, sw * 0.94f, sh * 0.91f)
             val roiX = roi.left.toInt().coerceIn(0, sw - 1)
             val roiY = roi.top.toInt().coerceIn(0, sh - 1)
             val roiW = roi.width().toInt().coerceAtLeast(1).coerceAtMost(sw - roiX)

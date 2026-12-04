@@ -8,6 +8,8 @@ import org.opencv.android.OpenCVLoader
 import org.opencv.android.Utils
 import org.opencv.core.Mat
 import org.opencv.core.MatOfPoint
+import org.opencv.core.Core
+import org.opencv.core.Scalar
 import org.opencv.core.Point
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
@@ -84,11 +86,27 @@ class FrameAnalyzer {
                 val hue = sample.getOrElse(0) { 0.0 }.toFloat()
                 val sat = sample.getOrElse(1) { 0.0 }.toFloat()
                 val value = sample.getOrElse(2) { 0.0 }.toFloat()
-                if (sat > 105f && hue in 7f..32f) continue
+                // Sample a small patch around the candidate centre. Orange circular
+                // board decorations can otherwise look like carrom men to HoughCircles.
+                val sx0 = (cx - radius * 0.45f).toInt().coerceIn(0, sw - 1)
+                val sy0 = (cy - radius * 0.45f).toInt().coerceIn(0, sh - 1)
+                val sx1 = (cx + radius * 0.45f).toInt().coerceIn(sx0 + 1, sw)
+                val sy1 = (cy + radius * 0.45f).toInt().coerceIn(sy0 + 1, sh)
+                val patch = hsv.submat(org.opencv.core.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0))
+                val orangeMask = Mat()
+                Core.inRange(patch, Scalar(5.0, 85.0, 75.0), Scalar(34.0, 255.0, 255.0), orangeMask)
+                val orangeRatio = Core.countNonZero(orangeMask).toFloat() / (patch.rows() * patch.cols()).coerceAtLeast(1)
+                patch.release()
+                orangeMask.release()
+                if (orangeRatio > 0.16f || (sat > 95f && hue in 7f..34f)) continue
                 val nx = (cx - roiX) / roiW.toFloat()
                 val ny = (cy - roiY) / roiH.toFloat()
                 if (radius > min(roiW, roiH) * 0.039f) continue
-                if (nx < 0.075f || nx > 0.925f || ny < 0.075f || ny > 0.925f) continue
+                // Keep the playable field and the two central striker baselines,
+                // excluding the outer decorative marker lanes.
+                val inPlayField = nx in 0.20f..0.80f && ny in 0.20f..0.80f
+                val onBaseline = nx in 0.36f..0.64f && (ny in 0.075f..0.20f || ny in 0.80f..0.925f)
+                if (!inPlayField && !onBaseline) continue
                 val kind = when {
                     sat > 95f && (hue < 12f || hue > 168f) -> CoinKind.QUEEN
                     value < 82f -> CoinKind.BLACK
@@ -108,7 +126,7 @@ class FrameAnalyzer {
             val shots = if (striker != null) planShots(marked, striker, board) else emptyList()
             val status = when {
                 boardScreen == null -> "Board not confidently located · approximate screen region"
-                striker == null -> "Board found · move striker into lower baseline"
+                striker == null -> "Board found · looking for striker on either baseline"
                 marked.count { !it.isStriker } == 0 -> "Striker found · waiting for coins"
                 else -> "Board and ${marked.size} coin candidates · estimated paths"
             }
@@ -134,9 +152,18 @@ class FrameAnalyzer {
     }
 
     private fun findStriker(coins: List<CoinCandidate>, board: RectF): CoinCandidate? {
-        val baselineY = board.top + board.height() * 0.78f
-        return coins.filter { it.y > baselineY && it.y < board.bottom }
-            .maxByOrNull { it.radius * 2f - abs(it.y - (board.top + board.height() * 0.88f)) * 0.015f }
+        // Carrom Pool can place the active player's baseline at either screen end.
+        // Select the strongest candidate on either central baseline, not always bottom.
+        val candidates = coins.filter {
+            val nx = (it.x - board.left) / board.width()
+            val ny = (it.y - board.top) / board.height()
+            nx in 0.36f..0.64f && (ny in 0.075f..0.23f || ny in 0.77f..0.925f)
+        }
+        return candidates.maxByOrNull {
+            val ny = (it.y - board.top) / board.height()
+            val baselineDistance = min(abs(ny - 0.14f), abs(ny - 0.86f))
+            it.confidence * 100f + it.radius * 1.5f - baselineDistance * 45f
+        }
     }
 
     private fun planShots(all: List<CoinCandidate>, striker: CoinCandidate, board: RectF): List<ShotPath> {

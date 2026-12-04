@@ -195,7 +195,7 @@ class FrameAnalyzer {
     private fun inside(p: PointF, r: RectF) = p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom
     private fun angleBetween(ax: Float, ay: Float, bx: Float, by: Float): Float {
         var d = abs(atan2(ay, ax) - atan2(by, bx))
-        if (d > Math.PI) d = (2.0 * Math.PI - d)
+        if (d > Math.PI.toFloat()) d = (2f * Math.PI.toFloat() - d)
         return d.toFloat()
     }
 }

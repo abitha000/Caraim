@@ -1,25 +1,36 @@
-# CarAim — Android aiming-overlay prototype
+# CarAim — native Android carrom aiming overlay
 
-A native Kotlin Android prototype for a Carrom Pool-style aiming overlay.
+CarAim is a local on-device Android prototype for analysing a carrom game screen and drawing aiming suggestions. It does not automate taps, inject input, inspect game memory, or modify the game client.
 
-## Included in this first prototype
-- Explicit Android screen-capture consent using MediaProjection.
-- Foreground capture service.
-- Transparent, non-touchable full-screen guide overlay.
-- Separate floating control panel to show/hide the guide, adjust its length, and close the session.
-- GitHub Actions workflow to build a debug APK and upload it as an artifact.
+## Current build: 0.3.0
 
-## Not implemented yet
-This is **not yet an automatic aiming assistant**. It does not detect the board, striker, coins or pockets; calculate collision paths; predict pockets; or calibrate shot power. The current line is a placeholder guide. These features need to be implemented and validated against real device captures before accuracy can be claimed.
+- Android MediaProjection capture with explicit user consent.
+- Floating overlay and local frame analysis.
+- OpenCV-based Hough circle candidate detection.
+- Basic HSV colour classification into white, black, queen, or unknown candidates.
+- Approximate board-region detection using image contours, with a fallback screen region.
+- Heuristic striker selection near the lower baseline.
+- Direct ghost-contact-point shot candidates.
+- One-rail mirrored-pocket bank-shot candidates.
+- Basic path obstruction checks and top-three recommendation ranking.
+- Overlay path modes: all, direct, and bank; cycle recommended candidates.
 
-## Build the APK
-Every push to `main` triggers **Android debug APK** under the repository's **Actions** tab. When the run succeeds, open it and download the `caraim-debug-apk` artifact. You can also start the workflow manually with **Run workflow**.
+## Important accuracy limitations
 
-## Install and use
-Install the debug APK, open CarAim, grant **Display over other apps**, then tap **Start overlay** and approve Android's screen-capture prompt. Switch to the carrom game. Use the floating panel to adjust or hide the placeholder line. Tap **Close** or stop the foreground notification to end the session.
+This is an early computer-vision and geometry implementation, not a production-accurate Carrom Pool solver. Screen layouts, board skins, shadows, highlights, perspective, striker placement, and game UI can cause false detections. Board detection currently uses an approximate rectangular contour rather than full perspective calibration. Pocket positions are estimated from the four board-region corners. The striker is heuristically selected near the lower baseline. Shot ranking is geometric; it does not yet model calibrated shot power, spin, restitution, friction, moving-coin dynamics, opponent-side orientation, or the exact in-game collision rules. Treat paths as experimental guides, not guaranteed shots.
 
-## Privacy and limitations
-Screen frames are captured locally and are not uploaded by this prototype. It does not inject touches, automate shots, or modify the game. Android may stop screen capture when the user ends the session or the system revokes permission. This is a development build, not a Play Store release.
+## Next validation work
 
+1. Test on actual Carrom Pool screenshots from supported phone resolutions and board themes.
+2. Tune Hough circle radii, thresholds, and board bounds from real frames.
+3. Add manual board-corner calibration and perspective correction.
+4. Validate striker and coin classification, pocket centres, and shot paths against labelled screenshots.
+5. Add calibrated physics and power recommendations after collecting measured game behaviour.
 
-Build configuration updated to prefer a Maven mirror to reduce dependency-resolution failures caused by Maven Central rate limiting.
+## Build
+
+Pushes to `main` trigger the GitHub Actions workflow **Android debug APK**. Download the `caraim-debug-apk` artifact from the successful run.
+
+## Permissions and privacy
+
+CarAim needs Android's **Display over other apps** special access and explicit screen-capture approval. Captured frames are processed on-device and are not uploaded by this prototype. Android may stop capture when the user ends the session or revokes permission.

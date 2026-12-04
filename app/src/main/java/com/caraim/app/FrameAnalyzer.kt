@@ -1,124 +1,201 @@
 package com.caraim.app
 
+import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.RectF
 import android.media.Image
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint
+import org.opencv.core.Point
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 import kotlin.math.*
 
-data class CoinCandidate(val x: Float, val y: Float, val radius: Float, val hue: Float, val confidence: Float)
-data class AimPrediction(val striker: CoinCandidate, val target: CoinCandidate, val contactX: Float, val contactY: Float, val pocketX: Float, val pocketY: Float, val bankX: Float, val bankY: Float)
+enum class CoinKind { WHITE, BLACK, QUEEN, UNKNOWN }
+data class CoinCandidate(val x: Float, val y: Float, val radius: Float, val hue: Float, val confidence: Float, val kind: CoinKind = CoinKind.UNKNOWN, val isStriker: Boolean = false)
+data class ShotPath(val points: List<PointF>, val target: CoinCandidate, val kind: String, val score: Float)
+data class VisionResult(val board: RectF?, val coins: List<CoinCandidate>, val shots: List<ShotPath>, val status: String, val frameWidth: Int, val frameHeight: Int)
 
-/**
- * Lightweight first-pass screen vision. It finds compact, approximately circular,
- * saturated blobs (for example the red queen and coloured UI/game pieces).
- * Monochrome coin classification and board calibration are follow-up work.
- */
 class FrameAnalyzer {
-    fun analyze(image: Image): List<CoinCandidate> {
+    companion object { fun initializeOpenCv(): Boolean = try { OpenCVLoader.initLocal() } catch (_: Throwable) { false } }
+
+    fun analyze(image: Image): VisionResult {
+        val width = image.width
+        val height = image.height
+        val scale = max(1, max(width / 960, height / 1600))
+        val sw = max(1, width / scale)
+        val sh = max(1, height / scale)
+        val pixels = IntArray(sw * sh)
         val plane = image.planes[0]
         val buffer = plane.buffer
         val base = buffer.position()
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        val step = max(2, image.width / 480)
-        val gw = (image.width + step - 1) / step
-        val gh = (image.height + step - 1) / step
-        val mask = BooleanArray(gw * gh)
-        val hues = FloatArray(gw * gh)
-
-        for (gy in 0 until gh) {
-            val y = min(image.height - 1, gy * step)
-            for (gx in 0 until gw) {
-                val x = min(image.width - 1, gx * step)
-                val offset = base + y * rowStride + x * pixelStride
-                if (offset + 2 >= buffer.limit()) continue
-                val r = buffer.get(offset).toInt() and 255
-                val g = buffer.get(offset + 1).toInt() and 255
-                val b = buffer.get(offset + 2).toInt() and 255
-                val maxC = max(r, max(g, b))
-                val minC = min(r, min(g, b))
-                val saturation = if (maxC == 0) 0f else (maxC - minC).toFloat() / maxC
-                val value = maxC / 255f
-                val idx = gy * gw + gx
-                if (saturation > 0.34f && value in 0.18f..0.98f) {
-                    mask[idx] = true
-                    val hsv = FloatArray(3)
-                    android.graphics.Color.RGBToHSV(r, g, b, hsv)
-                    hues[idx] = hsv[0]
-                }
+        for (y in 0 until sh) for (x in 0 until sw) {
+            val off = base + min(height - 1, y * scale) * plane.rowStride + min(width - 1, x * scale) * plane.pixelStride
+            if (off + 2 < buffer.limit()) {
+                val r = buffer.get(off).toInt() and 255
+                val g = buffer.get(off + 1).toInt() and 255
+                val b = buffer.get(off + 2).toInt() and 255
+                val a = if (plane.pixelStride >= 4) buffer.get(off + 3).toInt() and 255 else 255
+                pixels[y * sw + x] = android.graphics.Color.argb(a, r, g, b)
             }
         }
+        val bitmap = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, sw, 0, 0, sw, sh)
+        val rgba = Mat()
+        val gray = Mat()
+        val blurred = Mat()
+        val hsv = Mat()
+        val edge = Mat()
+        val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Utils.bitmapToMat(bitmap, rgba)
+            Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+            Imgproc.GaussianBlur(gray, blurred, Size(9.0, 9.0), 2.0)
+            Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGBA2RGB)
+            Imgproc.cvtColor(hsv, hsv, Imgproc.COLOR_RGB2HSV)
+            Imgproc.Canny(gray, edge, 55.0, 150.0)
+            Imgproc.findContours(edge, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
 
-        val visited = BooleanArray(mask.size)
-        val queue = IntArray(mask.size)
-        val found = ArrayList<CoinCandidate>()
-        for (start in mask.indices) {
-            if (!mask[start] || visited[start]) continue
-            var head = 0
-            var tail = 0
-            queue[tail++] = start
-            visited[start] = true
-            var minX = gw
-            var maxX = 0
-            var minY = gh
-            var maxY = 0
-            var sumX = 0f
-            var sumY = 0f
-            var hueSum = 0f
-            while (head < tail) {
-                val idx = queue[head++]
-                val x = idx % gw
-                val y = idx / gw
-                minX = min(minX, x); maxX = max(maxX, x)
-                minY = min(minY, y); maxY = max(maxY, y)
-                sumX += x; sumY += y; hueSum += hues[idx]
-                for (dy in -1..1) for (dx in -1..1) {
-                    if (dx == 0 && dy == 0) continue
-                    val nx = x + dx; val ny = y + dy
-                    if (nx !in 0 until gw || ny !in 0 until gh) continue
-                    val ni = ny * gw + nx
-                    if (mask[ni] && !visited[ni]) {
-                        visited[ni] = true
-                        queue[tail++] = ni
-                    }
+            val boardRect = findBoard(contours, sw, sh)
+            val roi = boardRect ?: RectF(sw * 0.06f, sh * 0.18f, sw * 0.94f, sh * 0.91f)
+            val roiX = roi.left.toInt().coerceIn(0, sw - 1)
+            val roiY = roi.top.toInt().coerceIn(0, sh - 1)
+            val roiW = roi.width().toInt().coerceAtLeast(1).coerceAtMost(sw - roiX)
+            val roiH = roi.height().toInt().coerceAtLeast(1).coerceAtMost(sh - roiY)
+            val grayRoi = gray.submat(org.opencv.core.Rect(roiX, roiY, roiW, roiH))
+            val circles = Mat()
+            val radiusGuess = min(roiW, roiH) / 38.0
+            Imgproc.HoughCircles(grayRoi, circles, Imgproc.HOUGH_GRADIENT, 1.15, max(8.0, radiusGuess * 1.65), 100.0, 23.0, max(5, (radiusGuess * 0.55).toInt()), max(9, (radiusGuess * 1.55).toInt()))
+            val detected = ArrayList<CoinCandidate>()
+            for (i in 0 until circles.cols()) {
+                val c = circles.get(0, i) ?: continue
+                if (c.size < 3) continue
+                val cx = c[0].toFloat() + roiX
+                val cy = c[1].toFloat() + roiY
+                val radius = c[2].toFloat()
+                if (cx < roiX + radius || cx > roiX + roiW - radius || cy < roiY + radius || cy > roiY + roiH - radius) continue
+                val sample = hsv.get(min(sh - 1, cy.toInt()), min(sw - 1, cx.toInt())) ?: doubleArrayOf(0.0, 0.0, 0.0)
+                val hue = sample.getOrElse(0) { 0.0 }.toFloat()
+                val sat = sample.getOrElse(1) { 0.0 }.toFloat()
+                val value = sample.getOrElse(2) { 0.0 }.toFloat()
+                val kind = when {
+                    sat > 100f && (hue < 12f || hue > 168f) -> CoinKind.QUEEN
+                    value < 78f -> CoinKind.BLACK
+                    value > 170f && sat < 100f -> CoinKind.WHITE
+                    else -> CoinKind.UNKNOWN
                 }
+                val duplicate = detected.any { hypot(it.x - cx * scale, it.y - cy * scale) < (it.radius + radius * scale) * 0.8f }
+                if (!duplicate) detected.add(CoinCandidate(cx * scale, cy * scale, radius * scale, hue, if (kind == CoinKind.UNKNOWN) 0.55f else 0.82f, kind))
             }
-            val bw = maxX - minX + 1
-            val bh = maxY - minY + 1
-            val boxArea = bw * bh
-            val aspect = bw.toFloat() / max(1, bh)
-            val fill = tail.toFloat() / max(1, boxArea)
-            if (tail < 8 || tail > 520 || aspect !in 0.62f..1.42f || fill < 0.34f) continue
-            val radius = (bw + bh) * step / 4f
-            found.add(CoinCandidate(
-                (sumX / tail) * step, (sumY / tail) * step, radius,
-                hueSum / tail, (fill * min(1f, tail / 35f)).coerceIn(0f, 1f)
-            ))
+            grayRoi.release()
+            circles.release()
+            val boardScreen = boardRect?.let { RectF(it.left * scale, it.top * scale, it.right * scale, it.bottom * scale) }
+            val approximate = RectF(roi.left * scale, roi.top * scale, roi.right * scale, roi.bottom * scale)
+            val striker = findStriker(detected, boardScreen ?: approximate)
+            val marked = detected.map { if (it == striker) it.copy(isStriker = true) else it }
+            val board = boardScreen ?: approximate
+            val shots = if (striker != null) planShots(marked, striker, board) else emptyList()
+            val status = when {
+                boardScreen == null -> "Board not confidently located · approximate screen region"
+                striker == null -> "Board found · move striker into lower baseline"
+                marked.count { !it.isStriker } == 0 -> "Striker found · waiting for coins"
+                else -> "Board and ${marked.size} coin candidates · estimated paths"
+            }
+            return VisionResult(boardScreen, marked, shots, status, width, height)
+        } finally {
+            contours.forEach { it.release() }
+            rgba.release(); gray.release(); blurred.release(); hsv.release(); edge.release(); hierarchy.release(); bitmap.recycle()
         }
-        return found.sortedByDescending { it.confidence }.take(40)
     }
 
-    fun predict(candidates: List<CoinCandidate>, width: Int, height: Int): AimPrediction? {
-        if (candidates.size < 2) return null
-        val striker = candidates.filter { it.y > height * 0.58f }.maxByOrNull { it.y } ?: return null
-        val target = candidates.filter { it !== striker && it.y < striker.y - striker.radius * 2 }
-            .minByOrNull { hypot(it.x - striker.x, it.y - striker.y) } ?: return null
-        val dx = target.x - striker.x
-        val dy = target.y - striker.y
-        val distance = hypot(dx, dy).coerceAtLeast(1f)
-        val ux = dx / distance
-        val uy = dy / distance
-        val contactX = target.x - ux * target.radius * 2f
-        val contactY = target.y - uy * target.radius * 2f
-        val margin = min(width, height) * 0.075f
-        val left = margin
-        val right = width - margin
-        val top = margin
-        val bottom = height - margin
-        val corners = listOf(left to top, right to top, left to bottom, right to bottom)
-        val pocket = corners.minByOrNull { hypot(it.first - target.x, it.second - target.y) }!!
-        // First-bank estimate: mirror the nearest pocket across the nearest board rail.
-        val bankX = if (target.x < width / 2f) left else right
-        val bankY = (target.y + pocket.second) / 2f
-        return AimPrediction(striker, target, contactX, contactY, pocket.first, pocket.second, bankX, bankY)
+    private fun findBoard(contours: List<MatOfPoint>, width: Int, height: Int): RectF? {
+        var best: RectF? = null
+        var bestArea = 0.0
+        for (contour in contours) {
+            val rect = Imgproc.boundingRect(contour)
+            val area = rect.width.toDouble() * rect.height
+            val ratio = rect.width.toFloat() / max(1, rect.height)
+            if (area < width.toDouble() * height * 0.16 || ratio !in 0.62f..1.48f) continue
+            if (rect.x <= width * 0.015 || rect.y <= height * 0.015 || rect.x + rect.width >= width * 0.985 || rect.y + rect.height >= height * 0.985) continue
+            if (area > bestArea) { bestArea = area; best = RectF(rect.x.toFloat(), rect.y.toFloat(), (rect.x + rect.width).toFloat(), (rect.y + rect.height).toFloat()) }
+        }
+        return best
+    }
+
+    private fun findStriker(coins: List<CoinCandidate>, board: RectF): CoinCandidate? {
+        val baselineY = board.top + board.height() * 0.78f
+        return coins.filter { it.y > baselineY && it.y < board.bottom }
+            .maxByOrNull { it.radius * 2f - abs(it.y - (board.top + board.height() * 0.88f)) * 0.015f }
+    }
+
+    private fun planShots(all: List<CoinCandidate>, striker: CoinCandidate, board: RectF): List<ShotPath> {
+        val objects = all.filter { !it.isStriker }
+        if (objects.isEmpty()) return emptyList()
+        val ix = board.width() * 0.035f
+        val iy = board.height() * 0.035f
+        val pockets = listOf(PointF(board.left + ix, board.top + iy), PointF(board.right - ix, board.top + iy), PointF(board.left + ix, board.bottom - iy), PointF(board.right - ix, board.bottom - iy))
+        val results = ArrayList<ShotPath>()
+        for (target in objects) for (pocket in pockets) {
+            buildDirect(striker, target, pocket, objects, board)?.let { results.add(it) }
+            results.addAll(buildBanks(striker, target, pocket, objects, board))
+        }
+        return results.sortedByDescending { it.score }.take(3)
+    }
+
+    private fun buildDirect(striker: CoinCandidate, target: CoinCandidate, pocket: PointF, objects: List<CoinCandidate>, board: RectF): ShotPath? {
+        val dir = unit(pocket.x - target.x, pocket.y - target.y) ?: return null
+        val ghost = PointF(target.x - dir.first * (target.radius + striker.radius), target.y - dir.second * (target.radius + striker.radius))
+        if (!inside(ghost, board) || blocked(striker.x, striker.y, ghost.x, ghost.y, striker.radius * 1.55f, objects, target)) return null
+        if (blocked(target.x, target.y, pocket.x, pocket.y, target.radius * 1.3f, objects, target)) return null
+        val approach = hypot(ghost.x - striker.x, ghost.y - striker.y)
+        val run = hypot(pocket.x - target.x, pocket.y - target.y)
+        val angle = abs(angleBetween(ghost.x - striker.x, ghost.y - striker.y, target.x - ghost.x, target.y - ghost.y))
+        return ShotPath(listOf(PointF(striker.x, striker.y), ghost, PointF(target.x, target.y), pocket), target, "DIRECT", 1000f / (1f + approach + run * 0.65f) - angle * 0.7f)
+    }
+
+    private fun buildBanks(striker: CoinCandidate, target: CoinCandidate, pocket: PointF, objects: List<CoinCandidate>, board: RectF): List<ShotPath> {
+        val out = ArrayList<ShotPath>()
+        val mirrors = listOf(PointF(2f * board.left - pocket.x, pocket.y), PointF(2f * board.right - pocket.x, pocket.y), PointF(pocket.x, 2f * board.top - pocket.y), PointF(pocket.x, 2f * board.bottom - pocket.y))
+        for (i in mirrors.indices) {
+            val m = mirrors[i]
+            val bounce: PointF = if (i < 2) {
+                val rail = if (i == 0) board.left + target.radius else board.right - target.radius
+                val t = (rail - target.x) / (m.x - target.x)
+                if (t !in 0f..1f) continue
+                PointF(rail, target.y + (m.y - target.y) * t)
+            } else {
+                val rail = if (i == 2) board.top + target.radius else board.bottom - target.radius
+                val t = (rail - target.y) / (m.y - target.y)
+                if (t !in 0f..1f) continue
+                PointF(target.x + (m.x - target.x) * t, rail)
+            }
+            if (!inside(bounce, board)) continue
+            val dir = unit(bounce.x - target.x, bounce.y - target.y) ?: continue
+            val ghost = PointF(target.x - dir.first * (target.radius + striker.radius), target.y - dir.second * (target.radius + striker.radius))
+            if (!inside(ghost, board) || blocked(striker.x, striker.y, ghost.x, ghost.y, striker.radius * 1.55f, objects, target)) continue
+            if (blocked(target.x, target.y, bounce.x, bounce.y, target.radius * 1.3f, objects, target)) continue
+            val distance = hypot(ghost.x - striker.x, ghost.y - striker.y) + hypot(bounce.x - target.x, bounce.y - target.y) * 0.8f
+            out.add(ShotPath(listOf(PointF(striker.x, striker.y), ghost, PointF(target.x, target.y), bounce, pocket), target, "BANK", 620f / (1f + distance)))
+        }
+        return out
+    }
+
+    private fun blocked(ax: Float, ay: Float, bx: Float, by: Float, clearance: Float, objects: List<CoinCandidate>, target: CoinCandidate) =
+        objects.filter { it != target }.any { distanceToSegment(it.x, it.y, ax, ay, bx, by) < it.radius + clearance }
+
+    private fun distanceToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+        return hypot(px - (ax + t * dx), py - (ay + t * dy))
+    }
+    private fun unit(x: Float, y: Float): Pair<Float, Float>? { val d = hypot(x, y); return if (d < 0.001f) null else x / d to y / d }
+    private fun inside(p: PointF, r: RectF) = p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom
+    private fun angleBetween(ax: Float, ay: Float, bx: Float, by: Float): Float {
+        var d = abs(atan2(ay, ax) - atan2(by, bx))
+        if (d > Math.PI) d = (2.0 * Math.PI - d)
+        return d.toFloat()
     }
 }
